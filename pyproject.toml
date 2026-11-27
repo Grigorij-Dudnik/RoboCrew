@@ -57,6 +57,7 @@ xlerobot = [
 drone = [
   "mavsdk==3.15.3",
   "staticmap3==0.2.0",
+  "python-telegram-bot>=21,<23",
 ]
 go2 = [
   "python-telegram-bot>=21,<23",

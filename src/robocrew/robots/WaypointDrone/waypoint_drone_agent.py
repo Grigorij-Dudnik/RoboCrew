@@ -29,6 +29,7 @@ class WaypointDroneAgent(LLMAgent):
         history_len: int | None = None,
         flight_map_state: FlightMapState | None = None,
         in_flight_monitor_agent: WaypointDroneAgent | None = None,
+        telegram_gateway=None,
     ):
         super().__init__(
             model=model,
@@ -42,15 +43,27 @@ class WaypointDroneAgent(LLMAgent):
         self.drone_bridge = drone_bridge
         self.flight_map_state = flight_map_state or FlightMapState()
         self.in_flight_monitor_agent = in_flight_monitor_agent
+        self.telegram_gateway = telegram_gateway
         self._all_navigation_tools = list(self.tools)
         self._bind_navigation_mode_tools()
 
+    def check_for_new_input(self):
+        """The newest Telegram message becomes the task, also replacing one in progress."""
+        if self.telegram_gateway:
+            while not self.telegram_gateway.event_queue.empty():
+                self.task = self.telegram_gateway.event_queue.get().text
+                self.telegram_gateway.send_message(f"Task received: {self.task}")
+        return self.task is not None
+
     def main_loop_content(self):
         flight_observation = self.drone_bridge.get_observation()
+        self.check_for_new_input()
         return self.process_observation(flight_observation)
 
     def execute_tool_calls(self, tool_calls):
         result = super().execute_tool_calls(tool_calls)
+        if result and self.telegram_gateway:
+            self.telegram_gateway.send_message(result)
         if self.drone_bridge:
             self.navigation_mode = self.drone_bridge.navigation_mode
         self._bind_navigation_mode_tools()

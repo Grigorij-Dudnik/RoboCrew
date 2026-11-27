@@ -1,4 +1,7 @@
-"""Direct RoboCrew connector for a real ArduPilot drone."""
+"""Direct RoboCrew connector for a real ArduPilot drone.
+
+RoboCrew never changes the flight mode; it only uploads missions and acts while the pilot keeps AUTO.
+"""
 
 from __future__ import annotations
 
@@ -12,8 +15,8 @@ import platform
 import threading
 
 from mavsdk import System
-from mavsdk.mission import MissionItem, MissionPlan
-from mavsdk.offboard import VelocityBodyYawspeed
+from mavsdk.mission_raw import MissionItem
+from mavsdk.telemetry import FlightMode
 from PIL import ImageDraw
 from staticmap3 import StaticMap
 
@@ -27,25 +30,13 @@ if platform.machine() == "aarch64" and (cv2_path := next(glob.iglob("/usr/lib/py
 else:
     import cv2
 
-SERIAL_ADDRESS = "serial:///dev/ttyTHS1:921600"
-FRONT_SENSOR_ID = 0
-DOWN_SENSOR_ID = 1
-CAMERA_WIDTH = 1280
-CAMERA_HEIGHT = 720
 MISSION_SPEED_M_S = 5.0
 MAP_SIZE_PX = 768
 MAP_ZOOM = 16
 MAP_SPAN_AT_EQUATOR_M = 156543.03392 / 2**MAP_ZOOM * MAP_SIZE_PX
-STOP_SETPOINT = VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
-
-
-def _camera_pipeline(sensor_id: int) -> str:
-    return (
-        f"nvarguscamerasrc sensor-id={sensor_id} ! "
-        "video/x-raw(memory:NVMM),width=1920,height=1080,framerate=30/1,format=NV12 ! "
-        f"nvvidconv ! video/x-raw,width={CAMERA_WIDTH},height={CAMERA_HEIGHT},format=BGRx ! "
-        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
-    )
+NAV_WAYPOINT = 16
+NAV_LOITER_UNLIM = 17
+DO_CHANGE_SPEED = 178
 
 
 def _camera_jpeg(camera) -> str:
@@ -62,70 +53,55 @@ def _map_image(static_map, latitude: float, longitude: float) -> str:
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-def _mission_item(waypoint, altitude_m: float, fly_through: bool):
-    nan = float("nan")
+def _mission_item(seq, command, latitude=0.0, longitude=0.0, altitude_m=0.0, param1=0.0, param2=0.0, param3=0.0):
+    # Frame 6 is GLOBAL_RELATIVE_ALT_INT; zero position and height mean the current ones.
     return MissionItem(
-        float(waypoint["lat"]), float(waypoint["lon"]),
-        float(altitude_m), MISSION_SPEED_M_S,
-        fly_through,
-        nan, nan,
-        MissionItem.CameraAction.NONE,
-        *([nan] * 5),
-        MissionItem.VehicleAction.NONE,
+        seq, 6, command, 0, 1, param1, param2, param3, 0.0,
+        round(latitude * 1e7), round(longitude * 1e7), float(altitude_m), 0,
     )
+
+
+# Item 0 is the home slot ArduPilot overwrites. ArduPilot refuses AUTO without a mission, so this one is always loaded.
+HOVER_MISSION = [_mission_item(0, NAV_WAYPOINT), _mission_item(1, NAV_LOITER_UNLIM)]
 
 
 class MavsdkDroneBridge(DroneBridge):
     """Connect RoboCrew directly to a real drone through MAVSDK."""
 
-    def __init__(self):
+    def __init__(self, serial_address: str, front_camera_pipeline: str, down_camera_pipeline: str):
         super().__init__()
+        self.autonomy_allowed = False
+        self._mission_current = 0
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
-        self._schedule(self._connect()).result()
+        self._schedule(self._connect(serial_address, front_camera_pipeline, down_camera_pipeline)).result()
 
     def _schedule(self, coroutine):
         return asyncio.run_coroutine_threadsafe(coroutine, self._loop)
 
-    async def _connect(self) -> None:
+    async def _connect(self, serial_address, front_camera_pipeline, down_camera_pipeline) -> None:
         self.drone = System()
-        await self.drone.connect(system_address=SERIAL_ADDRESS)
+        await self.drone.connect(system_address=serial_address)
         async for state in self.drone.core.connection_state():
             if state.is_connected:
                 break
         await self.drone.telemetry.set_rate_position(1.0)
         await self.drone.telemetry.set_rate_attitude_euler(1.0)
-        self.front_camera = cv2.VideoCapture(_camera_pipeline(FRONT_SENSOR_ID), cv2.CAP_GSTREAMER)
-        self.down_camera = cv2.VideoCapture(_camera_pipeline(DOWN_SENSOR_ID), cv2.CAP_GSTREAMER)
+        self.front_camera = cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
+        self.down_camera = cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
         self.static_map = StaticMap(MAP_SIZE_PX, MAP_SIZE_PX)
-        await self.drone.offboard.set_velocity_body(STOP_SETPOINT)
+        await self._upload_mission(HOVER_MISSION)
         await self._capture_observation()
+        self._telemetry_tasks = (
+            asyncio.ensure_future(self._track_flight_mode()),
+            asyncio.ensure_future(self._track_mission_progress()),
+        )
 
     def set_waypoints(self, waypoints, altitude_m=None, strategy=None):
         return self._submit(self._fly_route, waypoints, altitude_m)
 
-    def takeoff(self) -> None:
-        self._schedule(self._takeoff()).result()
-
-    def move_forward(self, distance_meters: float):
-        return self._submit(self._move_body, float(distance_meters), 1.0, 0.0)
-
-    def turn_left(self, angle_degrees: float):
-        return self._submit(self._move_body, float(angle_degrees) / 30.0, 0.0, -30.0)
-
-    def turn_right(self, angle_degrees: float):
-        return self._submit(self._move_body, float(angle_degrees) / 30.0, 0.0, 30.0)
-
-    def land(self):
-        return self._submit(self._land)
-
     def stop_route(self) -> None:
         self._schedule(self._stop_route())
-
-    def set_navigation_mode(self, navigation_mode: str) -> None:
-        operation = self.drone.offboard.start() if navigation_mode == "precision" else self.drone.offboard.stop()
-        self._schedule(operation).result()
-        super().set_navigation_mode(navigation_mode)
 
     def _submit(self, operation, *arguments):
         self._start_command()
@@ -147,44 +123,46 @@ class MavsdkDroneBridge(DroneBridge):
             route_state=route_state,
         ))
 
+    async def _track_flight_mode(self) -> None:
+        async for flight_mode in self.drone.telemetry.flight_mode():
+            in_auto = flight_mode == FlightMode.MISSION
+            if in_auto and not self.autonomy_allowed:
+                await self._capture_observation()
+            self._set_autonomy_allowed(in_auto)
+
+    async def _track_mission_progress(self) -> None:
+        async for progress in self.drone.mission_raw.mission_progress():
+            self._mission_current = progress.current
+
+    async def _upload_mission(self, items) -> None:
+        # Neither request changes the flight mode.
+        await self.drone.mission_raw.upload_mission(items)
+        await self.drone.mission_raw.set_current_mission_item(1)
+        self._mission_current = 1
+
     async def _fly_route(self, waypoints, altitude_m) -> None:
+        if not self.autonomy_allowed:
+            await self._capture_observation("interrupted_by_pilot")
+            return
         if altitude_m is None:
             altitude_m = self.latest_observation.height_m
-        items = [_mission_item(point, altitude_m, index < len(waypoints) - 1) for index, point in enumerate(waypoints)]
-        await self.drone.mission.set_return_to_launch_after_mission(False)
-        await self.drone.mission.upload_mission(MissionPlan(items))
-        await self.drone.mission.start_mission()
+        items = [HOVER_MISSION[0], _mission_item(1, DO_CHANGE_SPEED, param1=1.0, param2=MISSION_SPEED_M_S, param3=-1.0)]
+        for point in waypoints:
+            items.append(_mission_item(len(items), NAV_WAYPOINT, point["lat"], point["lon"], altitude_m))
+        # Hovering at the last point keeps the mission running, so the next route starts without leaving AUTO.
+        items.append(_mission_item(len(items), NAV_LOITER_UNLIM, point["lat"], point["lon"], altitude_m))
+        await self._upload_mission(items)
         await self._capture_observation("executing")
-        while not await self.drone.mission.is_mission_finished():
+        while self._mission_current < len(items) - 1:
             await asyncio.sleep(1)
             if not self.route_active:
+                return
+            if not self.autonomy_allowed:
+                await self._capture_observation("interrupted_by_pilot")
                 return
             await self._capture_observation("executing")
         await self._capture_observation("completed")
 
-    async def _takeoff(self) -> None:
-        target_altitude = await self.drone.action.get_takeoff_altitude()
-        await self.drone.action.arm()
-        await self.drone.action.takeoff()
-        async for position in self.drone.telemetry.position():
-            if position.relative_altitude_m >= target_altitude - 0.5:
-                break
-        await self._capture_observation()
-
-    async def _land(self) -> None:
-        await self.drone.action.land()
-        async for is_in_air in self.drone.telemetry.in_air():
-            if not is_in_air:
-                break
-        await self._capture_observation("completed")
-
     async def _stop_route(self) -> None:
-        await self.drone.mission.pause_mission()
-        await self.drone.action.hold()
+        await self._upload_mission(HOVER_MISSION)
         await self._capture_observation("stopped")
-
-    async def _move_body(self, duration, forward, yaw_speed) -> None:
-        await self.drone.offboard.set_velocity_body(VelocityBodyYawspeed(forward, 0.0, 0.0, yaw_speed))
-        await asyncio.sleep(duration)
-        await self.drone.offboard.set_velocity_body(STOP_SETPOINT)
-        await self._capture_observation("completed")

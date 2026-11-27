@@ -24,6 +24,7 @@ class DroneBridge:
         self.navigation_mode = "normal"
         self._reuse_latest_observation = False
         self.route_active = False
+        self.autonomy_allowed = True
         self._observation_number = 0
         self._last_consumed_observation_number = 0
         self._observation_changed = threading.Condition()
@@ -39,13 +40,19 @@ class DroneBridge:
             self._observation_number += 1
             self._observation_changed.notify_all()
 
+    def _set_autonomy_allowed(self, allowed: bool) -> None:
+        with self._observation_changed:
+            self.autonomy_allowed = allowed
+            self._observation_changed.notify_all()
+
     def get_observation(self) -> DroneObservation:
         with self._observation_changed:
             if self._reuse_latest_observation:
                 self._reuse_latest_observation = False
                 return self.latest_observation
             self._observation_changed.wait_for(
-                lambda: self._observation_number
+                lambda: self.autonomy_allowed
+                and self._observation_number
                 > self._last_consumed_observation_number
             )
             self._last_consumed_observation_number = self._observation_number

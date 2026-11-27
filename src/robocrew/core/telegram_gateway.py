@@ -1,4 +1,4 @@
-"""Authorized Telegram text and voice gateway for the Go2 agent."""
+"""Authorized Telegram text and voice gateway for RoboCrew agents."""
 
 from __future__ import annotations
 
@@ -19,16 +19,17 @@ class TelegramEvent:
 
 
 class TelegramGateway:
-    """Translate Telegram updates into agent events without touching ROS."""
+    """Translate Telegram updates into agent events."""
 
     def __init__(
         self,
         token: str,
-        chat_id: int,
+        allowed_users: list[str],
         event_queue: Queue,
     ):
         self.token = token
-        self.chat_id = chat_id
+        self.allowed_users = allowed_users
+        self.chat_id: int | None = None
         self.event_queue = event_queue
         self.outgoing_queue: Queue[str] = Queue()
         self._openai = OpenAI()
@@ -42,7 +43,7 @@ class TelegramGateway:
     def start(self) -> None:
         self._thread = threading.Thread(
             target=self._run,
-            name="go2-telegram",
+            name="telegram",
             daemon=True,
         )
         self._thread.start()
@@ -174,5 +175,9 @@ class TelegramGateway:
                 print(f"Telegram send failed: {exc}")
 
     def _is_allowed(self, update: Update) -> bool:
-        chat = update.effective_chat
-        return chat is not None and chat.id == self.chat_id
+        user = update.effective_user
+        if user is None or user.username not in self.allowed_users:
+            return False
+        # Replies go to the chat of the latest allowed sender.
+        self.chat_id = update.effective_chat.id
+        return True

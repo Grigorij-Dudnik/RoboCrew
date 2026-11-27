@@ -22,7 +22,7 @@ from robocrew.robots.UnitreeGo2.nav2_bridge import (
     NavigationEvent,
     UnitreeGo2NavBridge,
 )
-from robocrew.robots.UnitreeGo2.telegram_gateway import (
+from robocrew.core.telegram_gateway import (
     TelegramEvent,
     TelegramGateway,
 )

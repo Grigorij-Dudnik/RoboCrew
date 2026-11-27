@@ -1,10 +1,11 @@
+import json
 import os
 from queue import Queue
 
 from robocrew.core.tools import finish_task
 from robocrew.robots.UnitreeGo2.mission_state import MissionState
 from robocrew.robots.UnitreeGo2.nav2_bridge import UnitreeGo2NavBridge
-from robocrew.robots.UnitreeGo2.telegram_gateway import TelegramGateway
+from robocrew.core.telegram_gateway import TelegramGateway
 from robocrew.robots.UnitreeGo2.tools import (
     create_cancel_navigation,
     create_plan_tasks,
@@ -19,7 +20,7 @@ mission_state = MissionState()
 bridge = UnitreeGo2NavBridge(event_queue)
 telegram = TelegramGateway(
     token=os.environ["TELEGRAM_BOT_TOKEN"],
-    chat_id=int(os.environ["TELEGRAM_CHAT_ID"]),
+    allowed_users=json.loads(os.environ["TELEGRAM_ALLOWED_USERS"]),
     event_queue=event_queue,
 )
 tools = [
