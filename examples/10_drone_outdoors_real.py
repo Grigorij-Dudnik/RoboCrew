@@ -21,18 +21,19 @@ from robocrew.robots.WaypointDrone.tools import (
 from robocrew.robots.WaypointDrone.waypoint_drone_agent import WaypointDroneAgent
 
 
-def camera_pipeline(camera_name: str) -> str:
-    """Raspberry Pi CSI camera as a 1280x720 BGR GStreamer stream."""
+def camera_pipeline(camera_name: str, flip: str | None = None) -> str:
+    """Raspberry Pi CSI camera as a 1280x720 BGR GStreamer stream; flip is a videoflip method such as rotate-180."""
     return (
         f"libcamerasrc camera-name={camera_name} ! "
         "video/x-raw,width=1280,height=720,format=BGRx ! "
-        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
+        + (f"videoflip method={flip} ! " if flip else "")
+        + "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
     )
 
 
 drone = MavsdkDroneBridge(
     serial_address="serial:///dev/serial0:921600",
-    front_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36"),
+    front_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36", flip="rotate-180"),
     down_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10"),
 )
 flight_map_state = FlightMapState()
