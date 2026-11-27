@@ -21,20 +21,19 @@ from robocrew.robots.WaypointDrone.tools import (
 from robocrew.robots.WaypointDrone.waypoint_drone_agent import WaypointDroneAgent
 
 
-def camera_pipeline(sensor_id: int) -> str:
-    """Jetson CSI camera as a 1280x720 BGR GStreamer stream."""
+def camera_pipeline(camera_name: str) -> str:
+    """Raspberry Pi CSI camera as a 1280x720 BGR GStreamer stream."""
     return (
-        f"nvarguscamerasrc sensor-id={sensor_id} ! "
-        "video/x-raw(memory:NVMM),width=1920,height=1080,framerate=30/1,format=NV12 ! "
-        "nvvidconv ! video/x-raw,width=1280,height=720,format=BGRx ! "
+        f"libcamerasrc camera-name={camera_name} ! "
+        "video/x-raw,width=1280,height=720,format=BGRx ! "
         "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
     )
 
 
 drone = MavsdkDroneBridge(
-    serial_address="serial:///dev/ttyTHS1:921600",
-    front_camera_pipeline=camera_pipeline(sensor_id=0),
-    down_camera_pipeline=camera_pipeline(sensor_id=1),
+    serial_address="serial:///dev/serial0:921600",
+    front_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36"),
+    down_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10"),
 )
 flight_map_state = FlightMapState()
 monitor_state = InFlightMonitorState()
