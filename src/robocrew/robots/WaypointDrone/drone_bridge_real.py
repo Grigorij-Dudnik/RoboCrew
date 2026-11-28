@@ -30,7 +30,7 @@ if platform.machine() == "aarch64" and (cv2_path := next(glob.iglob("/usr/lib/py
 else:
     import cv2
 
-MISSION_SPEED_M_S = 5.0
+MISSION_SPEED_M_S = 2.0
 MAP_SIZE_PX = 768
 MAP_ZOOM = 16
 MAP_SPAN_AT_EQUATOR_M = 156543.03392 / 2**MAP_ZOOM * MAP_SIZE_PX
