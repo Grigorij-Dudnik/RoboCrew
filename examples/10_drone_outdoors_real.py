@@ -33,7 +33,9 @@ def camera_pipeline(camera_name: str, flip: str | None = None) -> str:
 
 drone = MavsdkDroneBridge(
     serial_address="serial:///dev/serial0:921600",
-    front_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36", flip="rotate-180"),
+    # Front camera is detached for now; restore with
+    # camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36", flip="rotate-180").
+    front_camera_pipeline=None,
     down_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10"),
 )
 flight_map_state = FlightMapState()

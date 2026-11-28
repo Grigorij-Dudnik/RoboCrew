@@ -40,6 +40,8 @@ DO_CHANGE_SPEED = 178
 
 
 def _camera_jpeg(camera) -> str:
+    if camera is None:
+        return ""
     _, frame = camera.read()
     jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
     return base64.b64encode(jpeg).decode()
@@ -68,7 +70,7 @@ HOVER_MISSION = [_mission_item(0, NAV_WAYPOINT), _mission_item(1, NAV_LOITER_UNL
 class MavsdkDroneBridge(DroneBridge):
     """Connect RoboCrew directly to a real drone through MAVSDK."""
 
-    def __init__(self, serial_address: str, front_camera_pipeline: str, down_camera_pipeline: str):
+    def __init__(self, serial_address: str, front_camera_pipeline: str | None, down_camera_pipeline: str | None):
         super().__init__()
         self.autonomy_allowed = False
         self._mission_current = 0
@@ -87,8 +89,9 @@ class MavsdkDroneBridge(DroneBridge):
                 break
         await self.drone.telemetry.set_rate_position(1.0)
         await self.drone.telemetry.set_rate_attitude_euler(1.0)
-        self.front_camera = cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
-        self.down_camera = cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
+        # A None pipeline means the drone has no such camera.
+        self.front_camera = front_camera_pipeline and cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
+        self.down_camera = down_camera_pipeline and cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
         self.static_map = StaticMap(MAP_SIZE_PX, MAP_SIZE_PX)
         await self._upload_mission(HOVER_MISSION)
         await self._capture_observation()

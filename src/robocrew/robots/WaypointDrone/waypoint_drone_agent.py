@@ -133,23 +133,17 @@ class WaypointDroneAgent(LLMAgent):
         grid_legend: str = "",
     ) -> HumanMessage:
         front_image_b64 = flight_observation.front_image_b64
-        if self.navigation_mode == "precision":
+        if front_image_b64 and self.navigation_mode == "precision":
             front_image_b64 = self._add_precision_angle_grid(front_image_b64)
-        message_content = [{"type": "text", "text": "Front camera view:"}]
-        message_content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{front_image_b64}"},
-            }
-        )
-        message_content.append({"type": "text", "text": "\n\nDownward camera view:"})
-        message_content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{flight_observation.down_image_b64}"},
-            }
-        )
-        message_content.append({"type": "text", "text": "\n\nMap view:"})
+        message_content = []
+        # An empty image means that camera is not installed.
+        for label, image_b64 in (("Front", front_image_b64), ("Downward", flight_observation.down_image_b64)):
+            if image_b64:
+                message_content.append({"type": "text", "text": f"{label} camera view:\n\n"})
+                message_content.append(
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}}
+                )
+        message_content.append({"type": "text", "text": "Map view:"})
         message_content.append(
             {
                 "type": "image_url",

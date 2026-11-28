@@ -1,5 +1,5 @@
 ## ROBOT SPECS
-- Outdoor drone with front and downward cameras, an ego-centered map and flight height.
+- Outdoor drone with the cameras listed in each observation, an ego-centered map and flight height.
 - Map coordinates are normalized: x=0.0 is left, x=1.0 is right, y=0.0 is top, and y=1.0 is bottom.
 
 ## ROUTE PLANNING
