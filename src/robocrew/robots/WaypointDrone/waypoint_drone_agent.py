@@ -44,6 +44,7 @@ class WaypointDroneAgent(LLMAgent):
         self.flight_map_state = flight_map_state or FlightMapState()
         self.in_flight_monitor_agent = in_flight_monitor_agent
         self.telegram_gateway = telegram_gateway
+        self.task_started = False
         self._all_navigation_tools = list(self.tools)
         self._bind_navigation_mode_tools()
 
@@ -52,12 +53,16 @@ class WaypointDroneAgent(LLMAgent):
         if self.telegram_gateway:
             while not self.telegram_gateway.event_queue.empty():
                 self.task = self.telegram_gateway.event_queue.get().text
+                self.task_started = False
                 self.telegram_gateway.send_message(f"Task received: {self.task}")
         return self.task is not None
 
     def main_loop_content(self):
         flight_observation = self.drone_bridge.get_observation()
         self.check_for_new_input()
+        if self.telegram_gateway and not self.task_started:
+            self.task_started = True
+            self.telegram_gateway.send_message(f"Starting task: {self.task}")
         return self.process_observation(flight_observation)
 
     def execute_tool_calls(self, tool_calls):
