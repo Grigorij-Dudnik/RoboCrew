@@ -13,11 +13,14 @@ import io
 import math
 import platform
 import threading
+from pathlib import Path
+from queue import Queue
 
+import requests
 from mavsdk import System
 from mavsdk.mission_raw import MissionItem
 from mavsdk.telemetry import FlightMode
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 from staticmap3 import StaticMap
 
 from robocrew.robots.WaypointDrone.drone_bridge_common import DroneBridge, DroneObservation
@@ -36,6 +39,7 @@ ROUTE_OBSERVATION_INTERVAL_S = 5.0
 MAP_SIZE_PX = 768
 MAP_ZOOM = 16
 MAP_SPAN_AT_EQUATOR_M = 156543.03392 / 2**MAP_ZOOM * MAP_SIZE_PX
+MAP_TILE_DIR = Path.home() / "map_tiles"
 NAV_WAYPOINT = 16
 NAV_LOITER_UNLIM = 17
 DO_CHANGE_SPEED = 178
@@ -47,6 +51,25 @@ def _camera_jpeg(camera) -> str:
     _, frame = camera.read()
     jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
     return base64.b64encode(jpeg).decode()
+
+
+class TileFolderMap(StaticMap):
+    """StaticMap that keeps every downloaded tile in MAP_TILE_DIR, so known areas render without a network."""
+
+    def get(self, url, **kwargs):
+        tile = MAP_TILE_DIR / url.removeprefix("https://tile.openstreetmap.org/")
+        if not tile.exists():
+            try:
+                response = requests.get(url, **kwargs)
+                response.raise_for_status()
+            except requests.RequestException:
+                # Out of network range, a tile missing from the folder is drawn blank instead of stalling the observation.
+                blank = io.BytesIO()
+                Image.new("RGB", (256, 256), "lightgray").save(blank, format="PNG")
+                return 200, blank.getvalue()
+            tile.parent.mkdir(parents=True, exist_ok=True)
+            tile.write_bytes(response.content)
+        return 200, tile.read_bytes()
 
 
 def _map_image(static_map, latitude: float, longitude: float) -> str:
@@ -97,7 +120,7 @@ class MavsdkDroneBridge(DroneBridge):
         # A None pipeline means the drone has no such camera.
         self.front_camera = front_camera_pipeline and cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
         self.down_camera = down_camera_pipeline and cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
-        self.static_map = StaticMap(MAP_SIZE_PX, MAP_SIZE_PX)
+        self.static_map = TileFolderMap(MAP_SIZE_PX, MAP_SIZE_PX, tile_request_timeout=3)
         await self.drone.mission_raw.upload_mission(HOVER_MISSION)
         await self._set_current_item(1)
         await self._capture_observation()
@@ -109,8 +132,8 @@ class MavsdkDroneBridge(DroneBridge):
     def set_waypoints(self, waypoints, altitude_m=None, strategy=None):
         return self._submit(self._fly_route, waypoints, altitude_m)
 
-    def stop_route(self) -> None:
-        self._schedule(self._stop_route())
+    def stop_route(self, route_state="stopped") -> None:
+        self._schedule(self._stop_route(route_state))
 
     def _submit(self, operation, *arguments):
         self._start_command()
@@ -174,6 +197,18 @@ class MavsdkDroneBridge(DroneBridge):
         await self._set_current_item(1)
         await self._capture_observation("completed")
 
-    async def _stop_route(self) -> None:
+    async def _stop_route(self, route_state) -> None:
         await self._set_current_item(1)
-        await self._capture_observation("stopped")
+        await self._capture_observation(route_state)
+
+
+class RouteStoppingQueue(Queue):
+    """Telegram task queue: a new task ends the active route, so the agent plans the new task at once."""
+
+    def __init__(self, drone_bridge):
+        super().__init__()
+        self.drone_bridge = drone_bridge
+
+    def put(self, item, *args, **kwargs):
+        self.drone_bridge.stop_route("interrupted_by_new_task")
+        super().put(item, *args, **kwargs)

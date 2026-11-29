@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from openai import APIConnectionError
+
 from robocrew.core.LLMAgent import LLMAgent
 from robocrew.robots.WaypointDrone.drone_bridge_common import DroneObservation
 from robocrew.robots.WaypointDrone.waypoint_drone_agent import WaypointDroneAgent
@@ -39,7 +41,12 @@ class InFlightMonitorAgent(WaypointDroneAgent):
                 break
 
             self.monitor_state.decision = None
-            self.process_observation(flight_observation)
+            try:
+                self.process_observation(flight_observation)
+            except APIConnectionError as error:
+                # Out of network range the autopilot keeps flying the uploaded route; check again next observation.
+                print(f"In-flight monitor could not reach the model, route continues unchecked: {error}")
+                continue
             if self.monitor_state.decision == "stop":
                 self.drone_bridge.stop_route()
                 self.drone_bridge.wait_for_route_end()
