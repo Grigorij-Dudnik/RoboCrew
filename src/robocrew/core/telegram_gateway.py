@@ -32,7 +32,8 @@ class TelegramGateway:
         self.chat_id: int | None = None
         self.event_queue = event_queue
         self.outgoing_queue: Queue[str] = Queue()
-        self._openai = OpenAI()
+        # A stalled modem link must fail a voice message quickly instead of waiting the 600 s SDK default.
+        self._openai = OpenAI(timeout=20, max_retries=1)
         self._application: Application | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -88,7 +89,11 @@ class TelegramGateway:
             self._loop.close()
 
     async def _start_application(self) -> None:
-        application = Application.builder().token(self.token).build()
+        # Voice downloads over a modem need more than the 5 s default, and concurrent updates
+        # keep a slow voice message from blocking text messages.
+        application = (
+            Application.builder().token(self.token).read_timeout(30).concurrent_updates(True).build()
+        )
         application.add_handler(
             MessageHandler(
                 filters.TEXT & ~filters.COMMAND, self._on_text
