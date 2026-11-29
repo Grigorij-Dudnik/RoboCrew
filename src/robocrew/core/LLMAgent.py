@@ -12,7 +12,7 @@ load_dotenv(find_dotenv())
 class LLMAgent():
     def __init__(
             self,
-            model: str,
+            model,
             tools: list,
             main_camera,
             name: str | None = None,
@@ -25,7 +25,7 @@ class LLMAgent():
             skill_context=None,
         ):
         """
-        model: name of the model to use (e.g. 'google_genai:gemini-3.1-pro-preview').
+        model: name of the model to use (e.g. 'google_genai:gemini-3.1-pro-preview'), or a configured chat model.
         tools: list of langchain tools.
         main_camera: robot front camera object.
         name: optional agent name shown in logs (e.g. 'Planner', 'Controller').
@@ -48,7 +48,7 @@ class LLMAgent():
             system_prompt += "\n\n" + skills_prompt
             tools.extend(skills_tools)
 
-        llm = init_chat_model(model)
+        llm = init_chat_model(model) if isinstance(model, str) else model
         #llm = init_chat_model(model="google/gemini-3-flash-preview", model_provider="openai", base_url="https://openrouter.ai/api/v1", api_key=getenv("OPENROUTER_API_KEY"))
         self._llm_without_tools = llm
         self.bind_tools(tools)
@@ -128,11 +128,7 @@ class LLMAgent():
 
     def invoke_llm_with_message(self, message):
         self.message_history.append(message)
-        trace_config = self.trace_config()
-        if trace_config:
-            response = self.llm.invoke(self.messages_for_model(), config=trace_config)
-        else:
-            response = self.llm.invoke(self.messages_for_model())
+        response = self.llm.invoke(self.messages_for_model(), config=self.trace_config())
         print(response.content)
         reasoning_tokens = response.usage_metadata.get('output_token_details', {}).get('reasoning', 0)
         if reasoning_tokens:

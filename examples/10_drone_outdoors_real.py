@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from queue import Queue
 
+from langchain_openai import ChatOpenAI
+
 from robocrew.core.telegram_gateway import TelegramGateway
 from robocrew.core.tools import finish_task
 from robocrew.robots.WaypointDrone.in_flight_monitor_agent import (
@@ -13,6 +15,7 @@ from robocrew.robots.WaypointDrone.in_flight_monitor_agent import (
 )
 from robocrew.robots.WaypointDrone.map_utils import FlightMapState
 from robocrew.robots.WaypointDrone.drone_bridge_real import MavsdkDroneBridge
+from robocrew.robots.WaypointDrone.flight_recorder import RECORD_CAPS, FlightRecorder, camera_record_branch
 from robocrew.robots.WaypointDrone.tools import (
     create_continue_route,
     create_set_waypoints,
@@ -21,23 +24,34 @@ from robocrew.robots.WaypointDrone.tools import (
 from robocrew.robots.WaypointDrone.waypoint_drone_agent import WaypointDroneAgent
 
 
-def camera_pipeline(camera_name: str, flip: str | None = None) -> str:
-    """Raspberry Pi CSI camera as a 1280x720 BGR GStreamer stream; flip is a videoflip method such as rotate-180."""
+# Records down camera video and the GPS track to ~/flight_recordings while the pilot keeps AUTO.
+RECORD_FLIGHTS = True
+DOWN_RECORD_SOCKET = "/tmp/down_camera.shm"
+
+
+def camera_pipeline(camera_name: str, flip: str | None = None, record_socket: str | None = None) -> str:
+    """Raspberry Pi CSI camera as a 1280x720 BGR GStreamer stream; flip is a videoflip method such as rotate-180.
+    With record_socket, the camera also feeds the flight recorder."""
     return (
-        f"libcamerasrc camera-name={camera_name} ! "
-        "video/x-raw,width=1280,height=720,format=BGRx ! "
+        f"libcamerasrc camera-name={camera_name} ! {RECORD_CAPS} ! "
         + (f"videoflip method={flip} ! " if flip else "")
-        + "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
+        + "tee name=t ! queue ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
+        + (f" t. ! {camera_record_branch(record_socket)}" if record_socket else "")
     )
 
 
 drone = MavsdkDroneBridge(
     serial_address="serial:///dev/serial0:921600",
-    # Front camera is detached for now; restore with
-    # camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36", flip="rotate-180").
+    # Front camera is detached for now; restore with camera_pipeline(
+    # "/base/axi/pcie@1000120000/rp1/i2c@88000/ov5647@36", flip="rotate-180").
     front_camera_pipeline=None,
-    down_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10"),
+    down_camera_pipeline=camera_pipeline(
+        "/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10",
+        record_socket=DOWN_RECORD_SOCKET if RECORD_FLIGHTS else None,
+    ),
 )
+if RECORD_FLIGHTS:
+    FlightRecorder({"down": DOWN_RECORD_SOCKET}, Path.home() / "flight_recordings")
 flight_map_state = FlightMapState()
 monitor_state = InFlightMonitorState()
 prompt_dir = Path(__file__).parent.parent / "src/robocrew/robots/WaypointDrone"
@@ -48,7 +62,7 @@ telegram = TelegramGateway(
 )
 
 in_flight_monitor_agent = InFlightMonitorAgent(
-    model="openai:gpt-6.2-sol",
+    model=ChatOpenAI(model="gpt-6.1-terra", use_responses_api=True),
     name="In-Flight Monitor",
     tools=[
         create_continue_route(monitor_state),
@@ -61,7 +75,7 @@ in_flight_monitor_agent = InFlightMonitorAgent(
 )
 
 mission_agent = WaypointDroneAgent(
-    model="openai:gpt-6.2-sol",
+    model=ChatOpenAI(model="gpt-6.2-sol", use_responses_api=True),
     name="Mission Agent",
     tools=[
         create_set_waypoints(drone, in_flight_monitor_agent, flight_map_state),

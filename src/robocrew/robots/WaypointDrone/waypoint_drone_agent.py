@@ -107,7 +107,7 @@ class WaypointDroneAgent(LLMAgent):
             f"- {event}" for event in events[-8:]
         )
         memory = HumanMessage(
-            "Deterministic prior-flight memory (text only; never reuse old coordinates):\n"
+            "Deterministic prior-flight memory:\n"
             f"{summary}\nThe latest observation below is authoritative."
         )
         return [self.system_message, memory, self.message_history[current_index]]

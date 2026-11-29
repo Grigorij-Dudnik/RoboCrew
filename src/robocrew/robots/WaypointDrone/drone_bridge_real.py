@@ -31,6 +31,8 @@ else:
     import cv2
 
 MISSION_SPEED_M_S = 2.0
+# The in-flight monitor checks each route observation, so this also sets how often it runs.
+ROUTE_OBSERVATION_INTERVAL_S = 5.0
 MAP_SIZE_PX = 768
 MAP_ZOOM = 16
 MAP_SPAN_AT_EQUATOR_M = 156543.03392 / 2**MAP_ZOOM * MAP_SIZE_PX
@@ -57,13 +59,16 @@ def _map_image(static_map, latitude: float, longitude: float) -> str:
 
 def _mission_item(seq, command, latitude=0.0, longitude=0.0, altitude_m=0.0, param1=0.0, param2=0.0, param3=0.0):
     # Frame 6 is GLOBAL_RELATIVE_ALT_INT; zero position and height mean the current ones.
+    # MAVSDK rejects an upload unless exactly one item is marked current, so item 0 carries it.
     return MissionItem(
-        seq, 6, command, 0, 1, param1, param2, param3, 0.0,
+        seq, 6, command, int(seq == 0), 1, param1, param2, param3, 0.0,
         round(latitude * 1e7), round(longitude * 1e7), float(altitude_m), 0,
     )
 
 
-# Item 0 is the home slot ArduPilot overwrites. ArduPilot refuses AUTO without a mission, so this one is always loaded.
+# Item 0 is the home slot ArduPilot overwrites; item 1 holds position. ArduPilot refuses AUTO without a mission,
+# so this one is always loaded. In AUTO, ArduPilot restarts the running item as each uploaded item arrives, so every
+# route keeps both items and starts after them, and the drone goes back to item 1 before the next upload.
 HOVER_MISSION = [_mission_item(0, NAV_WAYPOINT), _mission_item(1, NAV_LOITER_UNLIM)]
 
 
@@ -93,7 +98,8 @@ class MavsdkDroneBridge(DroneBridge):
         self.front_camera = front_camera_pipeline and cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
         self.down_camera = down_camera_pipeline and cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
         self.static_map = StaticMap(MAP_SIZE_PX, MAP_SIZE_PX)
-        await self._upload_mission(HOVER_MISSION)
+        await self.drone.mission_raw.upload_mission(HOVER_MISSION)
+        await self._set_current_item(1)
         await self._capture_observation()
         self._telemetry_tasks = (
             asyncio.ensure_future(self._track_flight_mode()),
@@ -137,11 +143,10 @@ class MavsdkDroneBridge(DroneBridge):
         async for progress in self.drone.mission_raw.mission_progress():
             self._mission_current = progress.current
 
-    async def _upload_mission(self, items) -> None:
-        # Neither request changes the flight mode.
-        await self.drone.mission_raw.upload_mission(items)
-        await self.drone.mission_raw.set_current_mission_item(1)
-        self._mission_current = 1
+    async def _set_current_item(self, seq) -> None:
+        # Neither this nor a mission upload changes the flight mode.
+        await self.drone.mission_raw.set_current_mission_item(seq)
+        self._mission_current = seq
 
     async def _fly_route(self, waypoints, altitude_m) -> None:
         if not self.autonomy_allowed:
@@ -149,23 +154,26 @@ class MavsdkDroneBridge(DroneBridge):
             return
         if altitude_m is None:
             altitude_m = self.latest_observation.height_m
-        items = [HOVER_MISSION[0], _mission_item(1, DO_CHANGE_SPEED, param1=1.0, param2=MISSION_SPEED_M_S, param3=-1.0)]
+        items = [*HOVER_MISSION, _mission_item(2, DO_CHANGE_SPEED, param1=1.0, param2=MISSION_SPEED_M_S, param3=-1.0)]
         for point in waypoints:
             items.append(_mission_item(len(items), NAV_WAYPOINT, point["lat"], point["lon"], altitude_m))
-        # Hovering at the last point keeps the mission running, so the next route starts without leaving AUTO.
+        # Hovering at the last point keeps the mission running until the drone goes back to item 1.
         items.append(_mission_item(len(items), NAV_LOITER_UNLIM, point["lat"], point["lon"], altitude_m))
-        await self._upload_mission(items)
+        await self.drone.mission_raw.upload_mission(items)
+        await self._set_current_item(2)
         await self._capture_observation("executing")
         while self._mission_current < len(items) - 1:
-            await asyncio.sleep(1)
+            await asyncio.sleep(ROUTE_OBSERVATION_INTERVAL_S)
             if not self.route_active:
                 return
             if not self.autonomy_allowed:
+                await self._set_current_item(1)
                 await self._capture_observation("interrupted_by_pilot")
                 return
             await self._capture_observation("executing")
+        await self._set_current_item(1)
         await self._capture_observation("completed")
 
     async def _stop_route(self) -> None:
-        await self._upload_mission(HOVER_MISSION)
+        await self._set_current_item(1)
         await self._capture_observation("stopped")
