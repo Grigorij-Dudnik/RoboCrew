@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,6 +15,7 @@ from robocrew.core.map_rendering import (
     draw_heading_marker,
     draw_normalized_grid,
     draw_path,
+    draw_places,
     draw_waypoints,
     encode_map,
 )
@@ -20,6 +23,8 @@ from robocrew.robots.WaypointDrone.drone_bridge_common import DroneObservation
 
 
 METERS_PER_DEGREE_LAT = 111_320.0
+# Place colors stand out from the routes, the yellow drone marker and fields on satellite imagery.
+PLACE_COLORS = ((214, 43, 255), (255, 229, 0), (255, 255, 255), (255, 123, 157))
 
 
 def _decode_map(map_image_b64):
@@ -57,6 +62,7 @@ def draw_flight_paths_on_map(
     flown_path_gps,
     planned_route_gps,
     yaw_rad=0.0,
+    places=(),
 ):
     map_image = _decode_map(map_image_b64)
     meters_per_degree_lon = METERS_PER_DEGREE_LAT * math.cos(
@@ -84,6 +90,11 @@ def draw_flight_paths_on_map(
             for gps_point in gps_path
         ])
 
+    draw_places(
+        map_image, places,
+        lambda points: gps_path_to_pixels([{"lat": lat, "lon": lon} for lat, lon in points]),
+        PLACE_COLORS,
+    )
     draw_path(
         map_image,
         gps_path_to_pixels(flown_path_gps),
@@ -113,6 +124,13 @@ class FlightMapState:
     flown_path_gps: list[dict[str, float]] = field(default_factory=list)
     planned_route_gps: list[dict[str, float]] = field(default_factory=list)
     latest_observation: DroneObservation | None = None
+    # Places saved by robocrew-map-places; read at every drawing, so changes show up in flight.
+    places_file: Path | None = None
+
+    def places(self) -> list[dict]:
+        if self.places_file is None or not self.places_file.exists():
+            return []
+        return json.loads(self.places_file.read_text(encoding="utf-8"))["places"]
 
     def record_observation(self, flight_observation: DroneObservation) -> None:
         self.latest_observation = flight_observation
@@ -150,6 +168,7 @@ class FlightMapState:
             self.flown_path_gps,
             self.planned_route_gps,
             flight_observation.yaw_rad,
+            self.places(),
         )
 
     @staticmethod

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Annotated, TypedDict
 
 from langchain_core.tools import tool
@@ -25,6 +26,16 @@ def create_continue_route(monitor_state):
         return "No alert."
 
     return continue_route
+
+
+def create_send_photo(drone_bridge, telegram_gateway):
+    @tool
+    def send_photo(caption: str) -> str:
+        """Send the user the current front camera photo over Telegram."""
+        telegram_gateway.send_photo(base64.b64decode(drone_bridge.latest_observation.front_image_b64), caption)
+        return "Photo sent."
+
+    return send_photo
 
 
 def create_stop_route(monitor_state):

@@ -39,6 +39,7 @@ robocrew-setup-usb-modules = "robocrew.scripts.robocrew_setup_usb_modules:main"
 robocrew-set-wifi-priority = "robocrew.scripts.robocrew_set_wifi_priority:set_priority"
 robocrew-gui = "robocrew.ui.cli:main"
 robocrew-record-positions = "robocrew.scripts.robocrew_record_positions:main"
+robocrew-map-places = "robocrew.scripts.robocrew_map_places:main"
 robocrew-tello-mcp = "robocrew.robots.Tello.mcp.server:main"
 
 [project.urls]
@@ -58,6 +59,7 @@ drone = [
   "mavsdk==3.15.3",
   "staticmap3==0.2.0",
   "python-telegram-bot>=21,<23",
+  "openvino==2026.5.1",
 ]
 go2 = [
   "python-telegram-bot>=21,<23",

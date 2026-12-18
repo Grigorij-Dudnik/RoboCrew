@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
+
 import cv2
 import numpy as np
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -30,6 +32,8 @@ class WaypointDroneAgent(LLMAgent):
         flight_map_state: FlightMapState | None = None,
         in_flight_monitor_agent: WaypointDroneAgent | None = None,
         telegram_gateway=None,
+        skills: list | None = None,
+        skill_context=None,
     ):
         super().__init__(
             model=model,
@@ -39,6 +43,9 @@ class WaypointDroneAgent(LLMAgent):
             system_prompt=system_prompt,
             camera_fov=90,
             history_len=history_len,
+            skills=skills,
+            skills_dir=Path(__file__).with_name("skills"),
+            skill_context=skill_context,
         )
         self.drone_bridge = drone_bridge
         self.flight_map_state = flight_map_state or FlightMapState()
@@ -54,7 +61,6 @@ class WaypointDroneAgent(LLMAgent):
             while not self.telegram_gateway.event_queue.empty():
                 self.task = self.telegram_gateway.event_queue.get().text
                 self.task_started = False
-                self.telegram_gateway.send_message(f"Task received: {self.task}")
         return self.task is not None
 
     def main_loop_content(self):
@@ -122,7 +128,8 @@ class WaypointDroneAgent(LLMAgent):
             self._observation_message(
                 flight_observation,
                 annotated_map_image_b64,
-                " Grid lines are spaced by 0.1; x increases left-to-right and y top-to-bottom.",
+                f" Grid lines are spaced by 0.1 ({flight_observation.map_span_m / 10:.0f} m);"
+                " x increases left-to-right and y top-to-bottom.",
             )
         )
 
@@ -143,6 +150,15 @@ class WaypointDroneAgent(LLMAgent):
                 message_content.append(
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}}
                 )
+        if flight_observation.detections:
+            message_content.append(
+                {"type": "text", "text": "Detector crops from the full-resolution front camera frame:\n\n"}
+            )
+        for detection in flight_observation.detections:
+            message_content.append({"type": "text", "text": detection["label"]})
+            message_content.append(
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{detection['image_b64']}"}}
+            )
         message_content.append({"type": "text", "text": "Map view:"})
         message_content.append(
             {
@@ -156,7 +172,9 @@ class WaypointDroneAgent(LLMAgent):
                 "text": (
                     "\n\nMap legend: RED = route already flown; "
                     "BLUE = planned future route from the drone. "
-                    f"The yellow center marker shows current position and heading.{grid_legend}\n"
+                    + ("Bright colored points and areas with names are known places. "
+                       if self.flight_map_state.places() else "")
+                    + f"The yellow center marker shows current position and heading.{grid_legend}\n"
                     f"Height: {flight_observation.height_m} m\n"
                     f"Navigation mode: {self.navigation_mode}"
                 ),

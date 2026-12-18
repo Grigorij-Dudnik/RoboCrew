@@ -1,0 +1,195 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map places</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --panel: rgba(24, 24, 27, 0.92); --field: #27272a; --line: #3f3f46; --text: #f4f4f5; --muted: #a1a1aa;
+          --accent: #ff2bd6; --error: #f87171; }
+  html, body, #map { height: 100%; margin: 0; }
+  body { font: 14px/1.4 system-ui, sans-serif; color: var(--text); }
+  #map.drawing, #map.drawing .leaflet-interactive { cursor: crosshair; }
+  #panel { position: absolute; z-index: 1000; top: 12px; left: 12px; width: 260px; padding: 14px; border-radius: 12px;
+           background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); backdrop-filter: blur(6px); }
+  h1 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+  input, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+  button { cursor: pointer; }
+  fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
+  fieldset:disabled { opacity: 0.5; }
+  #name { width: 100%; box-sizing: border-box; padding: 8px 10px; }
+  #name.missing { border-color: var(--error); }
+  .tools { display: flex; gap: 6px; margin: 8px 0; }
+  .tools button { flex: 1; padding: 8px; }
+  .tools button.active { background: var(--accent); border-color: var(--accent); color: #18181b; font-weight: 600; }
+  #hint { color: var(--muted); font-size: 13px; }
+  #hint button { margin-left: 4px; padding: 2px 10px; }
+  ul { list-style: none; margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+  li { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+  li.selected { background: rgba(255, 255, 255, 0.1); }
+  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+  .place { flex: 1; min-width: 0; padding: 2px 4px; border-color: transparent; background: none; }
+  .place:focus { border-color: var(--line); outline: none; }
+  li button { border: none; background: none; color: var(--muted); }
+  li button:hover { color: var(--error); }
+  .leaflet-tooltip.label { padding: 0; background: none; border: none; box-shadow: none; }
+  .leaflet-tooltip.label::before { display: none; }
+  .handle { box-sizing: border-box; border: 2px solid #18181b; border-radius: 50%; background: #fff; }
+  .tag { display: block; padding: 2px 8px; border-left: 3px solid; border-radius: 4px; color: #fff;
+         background: rgba(24, 24, 27, 0.8); font: 600 12px system-ui, sans-serif; }
+  @media (max-width: 600px) { #panel { right: 8px; left: 8px; width: auto; } }
+</style>
+<div id="map"></div>
+<div id="panel">
+  <h1>Map places</h1>
+  <fieldset id="editor" disabled>
+    <input id="name" placeholder="Place name">
+    <div class="tools"><button data-type="point">Point</button><button data-type="area">Area</button></div>
+  </fieldset>
+  <div id="hint"></div>
+  <ul id="list"></ul>
+</div>
+<script>
+// The same colors as on the agents' maps.
+const COLORS = ["#ff2bd6", "#00e5ff", "#ffffff", "#9d7bff"];
+const editor = document.getElementById("editor");
+const nameInput = document.getElementById("name");
+const hint = document.getElementById("hint");
+const list = document.getElementById("list");
+const toolButtons = document.querySelectorAll("[data-type]");
+const finishButton = Object.assign(document.createElement("button"), {textContent: "Finish", onclick: finish});
+const map = L.map("map", {zoomControl: false, doubleClickZoom: false}).setView([0, 0], 2);
+L.control.zoom({position: "bottomright"}).addTo(map);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  {maxZoom: 19, attribution: "Esri, Maxar, Earthstar Geographics"}).addTo(map);
+const placesLayer = L.featureGroup().addTo(map);
+const draftLayer = L.layerGroup().addTo(map);
+const handleIcon = L.divIcon({className: "handle", iconSize: [14, 14]});
+let places = [];
+let draft = null;  // {type, points} of the place being drawn
+let selected = null;  // index of the place whose corners can be dragged
+
+function renderMap() {
+  placesLayer.clearLayers();
+  draftLayer.clearLayers();
+  places.forEach((place, index) => {
+    const color = COLORS[index % COLORS.length];
+    const style = {bubblingMouseEvents: false};
+    const shape = place.type === "point"
+      ? L.circleMarker(place.points[0], {...style, radius: 7, color: "#18181b", weight: 2, fillColor: color, fillOpacity: 1})
+      : L.polygon(place.points, {...style, color, weight: 3, fillOpacity: 0.2});
+    shape.on("click", event => draft ? addPoint(event.latlng) : select(index));
+    const tag = Object.assign(document.createElement("span"), {className: "tag", textContent: place.name});
+    tag.style.borderLeftColor = color;
+    shape.bindTooltip(tag, {permanent: true, className: "label", direction: place.type === "point" ? "right" : "center",
+                            offset: place.type === "point" ? [10, 0] : [0, 0]}).addTo(placesLayer);
+    if (index !== selected) return;
+    place.points.forEach((point, corner) => L.marker(point, {draggable: true, icon: handleIcon})
+      .on("drag", event => {
+        place.points[corner] = [event.latlng.lat, event.latlng.lng];
+        place.type === "point" ? shape.setLatLng(place.points[0]) : shape.setLatLngs(place.points);
+      })
+      .on("dragend", post)
+      .addTo(placesLayer));
+  });
+  if (draft) {
+    if (draft.points.length > 1) L.polygon(draft.points, {color: "#fff", weight: 2, dashArray: "6 6", fillOpacity: 0.1, interactive: false}).addTo(draftLayer);
+    draft.points.forEach(point => L.circleMarker(point, {radius: 4, color: "#fff", fillOpacity: 1, interactive: false}).addTo(draftLayer));
+  }
+  toolButtons.forEach(button => button.classList.toggle("active", button.dataset.type === draft?.type));
+  map.getContainer().classList.toggle("drawing", Boolean(draft));
+  hint.textContent = draft?.type === "point" ? "Click the map to place the point."
+    : draft ? "Click the corners of the area, then press Enter or"
+    : selected !== null ? "Drag the white handles to move it; rename it in the list."
+    : "Name a place, pick Point or Area, then click the map.";
+  if (draft?.type === "area") hint.append(finishButton);
+}
+
+function renderList() {
+  list.replaceChildren();
+  places.forEach((place, index) => {
+    const item = list.appendChild(document.createElement("li"));
+    item.innerHTML = '<span class="dot"></span><input class="place"><button title="Delete">✕</button>';
+    item.querySelector(".dot").style.background = COLORS[index % COLORS.length];
+    const name = item.querySelector(".place");
+    name.value = place.name;
+    name.onfocus = () => select(index);
+    name.onchange = () => {
+      place.name = name.value.trim() || place.name;
+      renderMap();
+      post();
+    };
+    item.querySelector("button").onclick = () => {
+      places.splice(index, 1);
+      selected = null;
+      renderMap();
+      renderList();
+      post();
+    };
+  });
+  list.hidden = !places.length;
+  markSelected();
+}
+
+function markSelected() {
+  list.querySelectorAll("li").forEach((item, index) => item.classList.toggle("selected", index === selected));
+}
+
+function select(index) {
+  selected = index;
+  renderMap();
+  markSelected();
+}
+
+function post() {
+  fetch("/places", {method: "POST", body: JSON.stringify({places})}).catch(() => alert("Saving failed."));
+}
+
+function nameGiven() {
+  nameInput.classList.toggle("missing", !nameInput.value.trim());
+  if (!nameInput.value.trim()) nameInput.focus();
+  return Boolean(nameInput.value.trim());
+}
+
+function addPoint(latlng) {
+  const point = [latlng.lat, latlng.lng];
+  draft.points = draft.type === "point" ? [point] : [...draft.points, point];
+  draft.type === "point" ? finish() : renderMap();
+}
+
+function finish() {
+  if (!nameGiven() || draft.points.length < (draft.type === "point" ? 1 : 3)) return;
+  places.push({name: nameInput.value.trim(), type: draft.type, points: draft.points});
+  draft = null;
+  nameInput.value = "";
+  renderMap();
+  renderList();
+  post();
+}
+
+toolButtons.forEach(button => button.onclick = () => {
+  if (!nameGiven()) return;
+  // Pressing the active tool again stops drawing.
+  draft = draft?.type === button.dataset.type ? null : {type: button.dataset.type, points: []};
+  select(null);
+});
+nameInput.oninput = () => nameInput.classList.remove("missing");
+map.on("click", event => draft ? addPoint(event.latlng) : select(null));
+document.addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  if (event.target.classList.contains("place")) return event.target.blur();
+  if (draft?.type === "area") {
+    event.preventDefault();
+    finish();
+  }
+});
+
+fetch("/places").then(response => response.json()).then(data => {
+  places = data.places;
+  // Editing starts only now, so a save can never replace the saved places with an incomplete list.
+  editor.disabled = false;
+  renderMap();
+  renderList();
+  if (places.length) map.fitBounds(placesLayer.getBounds(), {paddingTopLeft: [290, 40], paddingBottomRight: [40, 40], maxZoom: 18});
+}).catch(() => alert("Loading the saved places failed, so editing is off. Reload the page."));
+</script>

@@ -31,7 +31,8 @@ class TelegramGateway:
         self.allowed_users = allowed_users
         self.chat_id: int | None = None
         self.event_queue = event_queue
-        self.outgoing_queue: Queue[str] = Queue()
+        # Each item sends one message with the bot.
+        self.outgoing_queue: Queue = Queue()
         # A stalled modem link must fail a voice message quickly instead of waiting the 600 s SDK default.
         self._openai = OpenAI(timeout=20, max_retries=1)
         self._application: Application | None = None
@@ -69,7 +70,10 @@ class TelegramGateway:
             self._thread.join(timeout=10.0)
 
     def send_message(self, text: str) -> None:
-        self.outgoing_queue.put(text)
+        self.outgoing_queue.put(lambda bot: bot.send_message(chat_id=self.chat_id, text=text))
+
+    def send_photo(self, jpeg: bytes, caption: str) -> None:
+        self.outgoing_queue.put(lambda bot: bot.send_photo(chat_id=self.chat_id, photo=jpeg, caption=caption))
 
     def _run(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -167,15 +171,12 @@ class TelegramGateway:
     async def _drain_outgoing_messages(self) -> None:
         while not self._stopping.is_set():
             try:
-                text = self.outgoing_queue.get_nowait()
+                send = self.outgoing_queue.get_nowait()
             except Empty:
                 await asyncio.sleep(0.2)
                 continue
             try:
-                await self._application.bot.send_message(
-                    chat_id=self.chat_id,
-                    text=text,
-                )
+                await send(self._application.bot)
             except Exception as exc:
                 print(f"Telegram send failed: {exc}")
 

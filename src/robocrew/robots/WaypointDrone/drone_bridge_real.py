@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw
 from staticmap3 import StaticMap
 
 from robocrew.robots.WaypointDrone.drone_bridge_common import DroneBridge, DroneObservation
+from robocrew.robots.WaypointDrone.flight_recorder import camera_record_branch
 
 
 if platform.machine() == "aarch64" and (cv2_path := next(glob.iglob("/usr/lib/python3/dist-packages/cv2*.so"), None)):
@@ -33,22 +34,41 @@ if platform.machine() == "aarch64" and (cv2_path := next(glob.iglob("/usr/lib/py
 else:
     import cv2
 
-MISSION_SPEED_M_S = 2.0
+MISSION_SPEED_M_S = 6.0
 # The in-flight monitor checks each route observation, so this also sets how often it runs.
 ROUTE_OBSERVATION_INTERVAL_S = 5.0
 MAP_SIZE_PX = 768
 MAP_ZOOM = 16
 MAP_SPAN_AT_EQUATOR_M = 156543.03392 / 2**MAP_ZOOM * MAP_SIZE_PX
-MAP_TILE_DIR = Path.home() / "map_tiles"
+MAP_TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+MAP_TILE_DIR = Path.home() / "esri_tiles"
+# Wider camera frames reach the agents scaled down to this width.
+LLM_IMAGE_WIDTH = 1280
 NAV_WAYPOINT = 16
 NAV_LOITER_UNLIM = 17
 DO_CHANGE_SPEED = 178
 
 
-def _camera_jpeg(camera) -> str:
-    if camera is None:
+def camera_pipeline(camera_name: str, size=(1280, 720), fps=30, flip: str | None = None, record_socket=None) -> str:
+    """Raspberry Pi CSI camera as a BGR GStreamer stream; flip is a videoflip method such as rotate-180.
+    The bridge reads one frame per observation, so only two frames a second are colour-converted.
+    With record_socket, the camera also feeds the flight recorder."""
+    return (
+        f"libcamerasrc camera-name={camera_name} ! "
+        f"video/x-raw,format=NV12,width={size[0]},height={size[1]},framerate={fps}/1 ! "
+        + (f"videoflip method={flip} ! " if flip else "")
+        + "tee name=t ! queue ! videorate drop-only=true max-rate=2 ! videoconvert ! video/x-raw,format=BGR ! "
+        "appsink drop=1 max-buffers=1 sync=false"
+        + (f" t. ! {camera_record_branch(record_socket)}" if record_socket else "")
+    )
+
+
+def _frame_jpeg(frame) -> str:
+    if frame is None:
         return ""
-    _, frame = camera.read()
+    if frame.shape[1] > LLM_IMAGE_WIDTH:
+        height = frame.shape[0] * LLM_IMAGE_WIDTH // frame.shape[1]
+        frame = cv2.resize(frame, (LLM_IMAGE_WIDTH, height), interpolation=cv2.INTER_AREA)
     jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
     return base64.b64encode(jpeg).decode()
 
@@ -57,7 +77,7 @@ class TileFolderMap(StaticMap):
     """StaticMap that keeps every downloaded tile in MAP_TILE_DIR, so known areas render without a network."""
 
     def get(self, url, **kwargs):
-        tile = MAP_TILE_DIR / url.removeprefix("https://tile.openstreetmap.org/")
+        tile = MAP_TILE_DIR / (url.removeprefix(MAP_TILE_URL.split("{")[0]) + ".jpg")
         if not tile.exists():
             try:
                 response = requests.get(url, **kwargs)
@@ -74,7 +94,7 @@ class TileFolderMap(StaticMap):
 
 def _map_image(static_map, latitude: float, longitude: float) -> str:
     image = static_map.render(zoom=MAP_ZOOM, center=(longitude, latitude))
-    ImageDraw.Draw(image).text((8, image.height - 18), "© OpenStreetMap contributors", fill="black")
+    ImageDraw.Draw(image).text((8, image.height - 18), "Esri, Maxar, Earthstar Geographics", fill="white")
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=85)
     return base64.b64encode(buffer.getvalue()).decode()
@@ -101,6 +121,9 @@ class MavsdkDroneBridge(DroneBridge):
     def __init__(self, serial_address: str, front_camera_pipeline: str | None, down_camera_pipeline: str | None):
         super().__init__()
         self.autonomy_allowed = False
+        # A skill may plug in a callable that takes the full front frame of each route observation
+        # and returns crops for the agents, as {"image_b64", "label"} dicts.
+        self.frame_analyzer = None
         self._mission_current = 0
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
@@ -120,7 +143,7 @@ class MavsdkDroneBridge(DroneBridge):
         # A None pipeline means the drone has no such camera.
         self.front_camera = front_camera_pipeline and cv2.VideoCapture(front_camera_pipeline, cv2.CAP_GSTREAMER)
         self.down_camera = down_camera_pipeline and cv2.VideoCapture(down_camera_pipeline, cv2.CAP_GSTREAMER)
-        self.static_map = TileFolderMap(MAP_SIZE_PX, MAP_SIZE_PX, tile_request_timeout=3)
+        self.static_map = TileFolderMap(MAP_SIZE_PX, MAP_SIZE_PX, url_template=MAP_TILE_URL, tile_request_timeout=3)
         await self.drone.mission_raw.upload_mission(HOVER_MISSION)
         await self._set_current_item(1)
         await self._capture_observation()
@@ -144,9 +167,16 @@ class MavsdkDroneBridge(DroneBridge):
             anext(self.drone.telemetry.position()), anext(self.drone.telemetry.attitude_euler()),
         )
         latitude = position.latitude_deg
+        front_frame = None if self.front_camera is None else self.front_camera.read()[1]
+        down_frame = None if self.down_camera is None else self.down_camera.read()[1]
+        detections = []
+        if self.frame_analyzer and route_state == "executing":
+            # Off the event loop, so telemetry keeps flowing during the seconds the analysis takes.
+            detections = await asyncio.to_thread(self.frame_analyzer, front_frame)
         self._store_observation(DroneObservation(
-            front_image_b64=_camera_jpeg(self.front_camera),
-            down_image_b64=_camera_jpeg(self.down_camera),
+            front_image_b64=_frame_jpeg(front_frame),
+            down_image_b64=_frame_jpeg(down_frame),
+            detections=detections,
             map_image_b64=_map_image(self.static_map, latitude, position.longitude_deg),
             map_span_m=MAP_SPAN_AT_EQUATOR_M * math.cos(math.radians(latitude)),
             gps={"lat": latitude, "lon": position.longitude_deg, "alt": position.absolute_altitude_m},

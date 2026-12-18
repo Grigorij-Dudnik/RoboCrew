@@ -27,8 +27,13 @@ def camera_record_branch(socket_path: str) -> str:
 
 
 class FlightRecorder:
-    def __init__(self, camera_sockets: dict[str, str], output_dir):
+    def __init__(self, camera_sockets: dict[str, str], output_dir, size=(1280, 720), fps=30):
+        """size and fps describe the camera frames. Recordings are at most 1280 px wide,
+        so the software video encoder stays cheap."""
         self.camera_sockets = camera_sockets
+        self.caps = f"video/x-raw,format=NV12,width={size[0]},height={size[1]},framerate={fps}/1"
+        width = min(size[0], 1280)
+        self.record_caps = f"video/x-raw,width={width},height={size[1] * width // size[0]}"
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._videos = []
@@ -59,8 +64,9 @@ class FlightRecorder:
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         for name, socket_path in self.camera_sockets.items():
             pipeline = (
-                f"shmsrc socket-path={socket_path} is-live=true do-timestamp=true ! {RECORD_CAPS} ! queue ! "
-                f"videoconvert ! video/x-raw,format=I420 ! {ENCODER} ! h264parse ! matroskamux ! "
+                f"shmsrc socket-path={socket_path} is-live=true do-timestamp=true ! {self.caps} ! queue ! "
+                f"videoscale ! {self.record_caps} ! videoconvert ! video/x-raw,format=I420 ! {ENCODER} ! "
+                "h264parse ! matroskamux ! "
                 f"filesink location={self.output_dir / f'{stamp}_{name}.mkv'}"
             )
             self._videos.append(subprocess.Popen(

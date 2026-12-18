@@ -16,6 +16,8 @@ class DroneObservation:
     height_m: float = 0.0
     yaw_rad: float = 0.0
     route_state: str = "idle"
+    # Crops from the bridge's frame analyzer, as {"image_b64", "label"} dicts.
+    detections: list[dict] = field(default_factory=list)
 
 
 class DroneBridge:
