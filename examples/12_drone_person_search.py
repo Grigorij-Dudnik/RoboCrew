@@ -23,6 +23,7 @@ from robocrew.robots.WaypointDrone.tools import (
     create_stop_route,
 )
 from robocrew.robots.WaypointDrone.waypoint_drone_agent import WaypointDroneAgent
+from robocrew.scripts.robocrew_map_places import PLACES_FILE
 
 
 FRONT_RECORD_SOCKET = "/tmp/front_camera.shm"
@@ -38,7 +39,7 @@ drone = MavsdkDroneBridge(
     down_camera_pipeline=camera_pipeline("/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10"),
 )
 FlightRecorder({"front": FRONT_RECORD_SOCKET}, Path.home() / "flight_recordings", size=FRONT_SIZE, fps=FRONT_FPS)
-flight_map_state = FlightMapState(places_file=Path.home() / "map_places.json")
+flight_map_state = FlightMapState(places_file=PLACES_FILE)
 monitor_state = InFlightMonitorState()
 prompt_dir = Path(__file__).parent.parent / "src/robocrew/robots/WaypointDrone"
 telegram = TelegramGateway(

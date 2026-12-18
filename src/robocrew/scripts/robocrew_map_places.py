@@ -1,6 +1,6 @@
 """Editor for named points and areas on a satellite map; the agents see them on their maps.
 
-Usage: robocrew-map-places [--file ~/map_places.json] [--port 8000]
+Usage: robocrew-map-places [--file ~/.cache/robocrew/map_places.json] [--port 8000]
 Run it on the robot and open http://<robot address>:8000 in a browser.
 The file holds {"places": [{"name": ..., "type": "point" | "area", "points": [[lat, lon], ...]}]}.
 """
@@ -12,13 +12,15 @@ from pathlib import Path
 
 
 PAGE = Path(__file__).with_name("robocrew_map_places.html")
+PLACES_FILE = Path.home() / ".cache" / "robocrew" / "map_places.json"
 
 
 def main():
     parser = argparse.ArgumentParser(description="Edit the named places on the robot's map.")
-    parser.add_argument("--file", type=Path, default=Path.home() / "map_places.json")
+    parser.add_argument("--file", type=Path, default=PLACES_FILE)
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+    args.file.parent.mkdir(parents=True, exist_ok=True)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
